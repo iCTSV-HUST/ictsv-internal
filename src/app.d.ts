@@ -11,6 +11,8 @@ declare global {
 		interface Platform {
 			env: {
 				COUNTER: DurableObjectNamespace;
+				SIGHTENGINE_API_USER?: string;
+				SIGHTENGINE_API_SECRET?: string;
 			};
 			context: {
 				waitUntil(promise: Promise<any>): void;
