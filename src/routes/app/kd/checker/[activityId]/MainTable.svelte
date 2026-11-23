@@ -68,6 +68,7 @@
 		'Sử dụng AI',
 		'Khác'
 	];
+	const aiGeneratedWarningThreshold = 0.5;
 </script>
 
 <!-- head -->
@@ -117,7 +118,26 @@
 				</td>
 			{/if}
 			<td class="text-center">{item.index + 1}</td>
-			<td class="long-ass-col" title={item.FullName}><div>{item.FullName}</div></td>
+			<td class="long-ass-col" title={item.FullName}>
+				<div class="member-name-cell">
+					<span class="member-name">{item.FullName}</span>
+					{#if item.aiImageDetection?.status === 'complete' && item.aiImageDetection.score >= aiGeneratedWarningThreshold}
+						<span
+							class="badge badge-warning badge-xs shrink-0"
+							title={`Điểm AI-generated ${Math.round(item.aiImageDetection.score * 100)}%, chỉ mang tính tham khảo`}
+						>
+							AI {Math.round(item.aiImageDetection.score * 100)}%
+						</span>
+					{:else if item.aiImageDetection?.status === 'failed'}
+						<span
+							class="badge badge-ghost badge-xs shrink-0"
+							title="Không kiểm tra được ảnh bằng detector AI"
+						>
+							AI lỗi
+						</span>
+					{/if}
+				</div>
+			</td>
 			<td>{item.UserCode}</td>
 
 			{#if item.Faculty !== undefined && !compactTable}
@@ -222,5 +242,18 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		max-width: 100%;
+	}
+
+	.member-name-cell {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+	}
+
+	.member-name {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 </style>

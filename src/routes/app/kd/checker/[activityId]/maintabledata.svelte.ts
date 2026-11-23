@@ -93,6 +93,7 @@ type Row = {
 	addresses?: string;
 	assignedStatus?: string;
 	assignedNote?: string;
+	aiImageDetection?: { status: 'complete'; score: number } | { status: 'failed' };
 };
 
 import toast from 'svelte-french-toast';

@@ -11,6 +11,13 @@ const unchangedData: KDCTSVDataRequired = {
 	UserName: ''
 };
 
+const aiDetectionIntervalMs = 2000;
+const aiDetectionMaxRetries = 3;
+
+function delay(milliseconds: number) {
+	return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
 function setupInfo() {
 	unchangedData.AId = kdData.AId;
 	unchangedData.TokenCode = kdData.TokenCode;
@@ -36,6 +43,53 @@ async function getImage(mssv: string) {
 		console.error(e);
 		toast.error(e.message);
 		return null;
+	}
+}
+
+async function detectAiGeneratedImage(image: Blob): Promise<number> {
+	for (let attempt = 0; ; attempt++) {
+		const formData = new FormData();
+		formData.append('image', image, 'image');
+
+		const response = await fetch('/api/kd/ai-image-check', {
+			method: 'POST',
+			body: formData
+		});
+		if (response.status === 429 && attempt < aiDetectionMaxRetries) {
+			const retryAfterHeader = response.headers.get('Retry-After');
+			const retryAfterSeconds = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+			const retryDelay = Number.isFinite(retryAfterSeconds)
+				? retryAfterSeconds * 1000
+				: Math.min(5000 * 2 ** attempt, 60_000);
+			await response.body?.cancel();
+			await delay(retryDelay);
+			continue;
+		}
+
+		if (!response.ok) {
+			let reason = `HTTP ${response.status}`;
+			try {
+				const body = (await response.json()) as { message?: unknown };
+				if (typeof body.message === 'string') {
+					reason = body.message;
+				}
+			} catch {
+				// Keep the HTTP status when the server does not return JSON.
+			}
+			throw new Error(`AI image detection failed: ${reason}`);
+		}
+
+		const result = (await response.json()) as { score?: unknown };
+		if (
+			typeof result.score !== 'number' ||
+			!Number.isFinite(result.score) ||
+			result.score < 0 ||
+			result.score > 1
+		) {
+			throw new Error('AI image detection returned an invalid score');
+		}
+
+		return result.score;
 	}
 }
 
@@ -144,8 +198,10 @@ export class Downloader {
 	progress = $state(-1);
 	total = 0;
 	#blobStorage: BlobImage[] = [];
+	#aiCheckFailures = 0;
+	#firstAiCheckFailure = '';
 
-	async downloadAllImgsAndCheckins() {
+	async downloadAllImgsAndCheckins(checkAi = false) {
 		setupRows();
 		if (!setupInfo()) {
 			toast.error('Setup not correct! Please go back and try again.');
@@ -154,13 +210,18 @@ export class Downloader {
 
 		this.progress = 0;
 		this.#blobStorage = [];
+		this.#aiCheckFailures = 0;
+		this.#firstAiCheckFailure = '';
 
-		// Get MSSV list to download
-		const toDownloadList = [];
-		const total = tableData.displayRows.length;
+		const toDownloadList: Array<() => Promise<void>> = [];
+		const detectionTasks: Array<() => Promise<void>> = [];
+		const rows = tableData.displayRows;
+		const detectionCount = checkAi
+			? rows.filter((row) => !Object.hasOwn(row, 'imageAsset') || row.imageAsset === '')
+					.length
+			: 0;
 
-		for (let i = 0; i < total; i++) {
-			const row = tableData.rows[tableData.displayRows[i].index];
+		for (const row of rows) {
 			if (!row.hasOwnProperty('imageAsset') || row.imageAsset === '') {
 				toDownloadList.push(async () => {
 					const downloadedBlob = await getImage(row.UserCode);
@@ -172,12 +233,30 @@ export class Downloader {
 						});
 
 						row.imageAsset = URL.createObjectURL(downloadedBlob);
+						if (checkAi) {
+							detectionTasks.push(async () => {
+								try {
+									const score = await detectAiGeneratedImage(downloadedBlob);
+									row.aiImageDetection = { status: 'complete', score };
+								} catch (err) {
+									console.error('AI image detection failed', err);
+									row.aiImageDetection = { status: 'failed' };
+									this.#aiCheckFailures += 1;
+									if (!this.#firstAiCheckFailure) {
+										this.#firstAiCheckFailure =
+											err instanceof Error ? err.message : String(err);
+									}
+								} finally {
+									this.progress += 1;
+								}
+							});
+						}
 					}
 
 					this.progress += 1;
-					// if (row.imageAsset != "") {
-					// 	document.getElementById(`row-${mssvRowMap[row.UserCode]}`)?.classList.remove("error-down-img");
-					// }
+					if (downloadedBlob === null) {
+						this.progress += 1;
+					}
 				});
 			}
 
@@ -191,8 +270,21 @@ export class Downloader {
 			}
 		}
 
-		this.total = toDownloadList.length;
-		pAll(toDownloadList, { concurrency: 10 });
+		this.total = toDownloadList.length + detectionCount;
+		await pAll(toDownloadList, { concurrency: 10 });
+		await pAll(
+			detectionTasks.map((task) => async () => {
+				await delay(aiDetectionIntervalMs);
+				await task();
+			}),
+			{ concurrency: 1 }
+		);
+
+		if (this.#aiCheckFailures > 0) {
+			toast.error(
+				`Không kiểm tra được ảnh AI của ${this.#aiCheckFailures} thành viên. ${this.#firstAiCheckFailure}`
+			);
+		}
 	}
 
 	async zipAllImgs() {}
